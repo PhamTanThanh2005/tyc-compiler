@@ -60,7 +60,7 @@ expression7: (NOT | ADD | SUB) expression7 | expression8;
 expression8: (INC | DEC) expression8 | expression9;
 
 // INC | DEC (postfix) - left-associative     // x++
-expression9: expression10 (INC | DEC)?;
+expression9: expression10 (INC | DEC)*;
 
 // MEM_ACCESS - left-associative
 expression10: expression10 MEM_ACCESS ID | expression11;
@@ -97,17 +97,17 @@ decl_statement: struct_decl | var_decl;
 list_statement: statement list_statement | statement;
 
 statement: if_statement
-		| while_statement
-		| for_statement
+        | while_statement
+        | for_statement
         | switch_statement
-		| break_statement
-		| continue_statement
+        | break_statement
+        | continue_statement
         | return_statement
         | block_statement
         | expression_statement
-        | struct_decl
         | var_decl
         ;
+
 
 // assign_statement: expression10 ASSIGN expression SEMI;
 
@@ -118,14 +118,15 @@ if_statement: IF LPR expression RPR statement (ELSE statement)?;
 while_statement: WHILE LPR expression RPR statement;
 
 for_statement: FOR LPR for_init RPR statement;
-for_init: for_init_var expression? SEMI for_update? ;
+for_init: for_init_var expression? SEMI for_update ;
 for_init_var: var_decl 
             | lhs ASSIGN expression SEMI
             | SEMI                       
             ;
 for_update: lhs ASSIGN expression
-          | (INC | DEC) expression8         // Prefix
-          | expression10 (INC | DEC)        // Postfix
+            | (INC | DEC) expression8         // Prefix
+            | expression10 (INC | DEC)+       // Postfix
+            |
           ;
 
 switch_statement: SWITCH LPR expression RPR LBR switch_body RBR;
@@ -145,7 +146,7 @@ program: (struct_decl | function_decl)* EOF;
 
 // ----------------- FUCNTION ------------------ //
 
-function_decl: type_return? ID LPR param_list RPR statement;
+function_decl: type_return? ID LPR param_list RPR block_statement;
 
 param_list: param_prime | ;
 param_prime: param COMMA param_prime | param;
@@ -183,7 +184,7 @@ SUB: '-';
 MUL: '*';
 DIV: '/';
 MOD: '%';
-POW: '**';
+// POW: '**';
 EQUAL: '==';
 NOT_EQUAL: '!=';
 LT: '<';
@@ -218,16 +219,27 @@ ID: [a-zA-Z_][a-zA-Z_0-9]*;
 
 INT_LIT: DIGIT+;
 
-FLOAT_LIT: DIGIT* FRAC? EXP      // 123e4 .2e10
-         | DIGIT+ FRAC           // 3.14 or 1.
-         | FRAC                  // .5
-//         | FRAC? EXP
-         ;
+FLOAT_LIT
+    : DIGIT+ EXP                 // 0e1, 12E+3
+    | DIGIT+ '.' DIGIT* EXP?     // 1., 1.2, 1.e2, 1.0e2
+    | '.' DIGIT+ EXP?            // .2, .2e10  (bắt buộc có digit sau .)
+    ;
 
 STRING_LIT: '"' ( ESC | SPECIAL_STR )* '"' {self.text = self.text[1:-1]};
 
+// ----------------- ERROR STRING ------------------ //
+
 ILLEGAL_ESCAPE: '"' ( ESC | SPECIAL_STR )* '\\' ~[bfrnt"\\\r\n] {self.text = self.text[1:]};
-UNCLOSE_STRING: '"' ( ESC | SPECIAL_STR )* '\\'? [\r\n]? {self.text = self.text[1:]};
+// UNCLOSE_STRING: '"' ( ESC | SPECIAL_STR )* '\\'? [\r\n]? {self.text = self.text[1:]};
+
+UNCLOSE_STRING: '"' (ESC | SPECIAL_STR)*  '\\'? ('\n' | '\r\n' | EOF) {
+    if self.text[-1] == '\n' and self.text[-2] == '\r':
+        raise UncloseString(self.text[1:-2])
+    elif self.text[-1] == '\n':
+        raise UncloseString(self.text[1:-1])
+    else:
+        raise UncloseString(self.text[1:])
+};
 
 // ----------------- COMMENT ------------------ //
 

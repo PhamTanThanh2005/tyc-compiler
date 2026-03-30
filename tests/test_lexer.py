@@ -119,7 +119,7 @@ def test_009():
     source = """
     "This is a string \n containing tab \\t"
 """
-    expected = "Unclosed String: This is a string \n"
+    expected = "Unclosed String: This is a string "
     assert Tokenizer(source).get_tokens_as_string() == expected
     
 def test_010():
@@ -255,7 +255,7 @@ def test_030():
 def test_031():
     """Test string unclosed due to newline"""
     source = '"Line 1\nLine 2\nLine3\nLine4\nLine5\nLine6\nLine7"'
-    expected = "Unclosed String: Line 1\n"
+    expected = "Unclosed String: Line 1"
     assert Tokenizer(source).get_tokens_as_string() == expected
 
 def test_032():
@@ -328,7 +328,7 @@ def test_042():
 def test_043():
     """Dot without surrounding digits vs Member Access"""
     source = "1. .65 .e2"
-    expected = "1.,.65,.e2,<EOF>"
+    expected = "1.,.65,.,e2,<EOF>"
     assert Tokenizer(source).get_tokens_as_string() == expected
 
 def test_044():
@@ -515,7 +515,7 @@ def test_071():
     Test unclosed string spanning multiple lines (Error).
     """
     source = '"Start line\nEnd line"'
-    expected = "Unclosed String: Start line\n"
+    expected = "Unclosed String: Start line"
     assert Tokenizer(source).get_tokens_as_string() == expected
 
 def test_072():
@@ -749,3 +749,9 @@ def test_100():
     source = ""
     expected = "<EOF>"
     assert Tokenizer(source).get_tokens_as_string() == expected
+
+
+# def testcase_044():
+#     source = ">> **"
+#     expected = ">,>,*,*,<EOF>"
+#     assert Tokenizer(source).get_tokens_as_string() == expected
