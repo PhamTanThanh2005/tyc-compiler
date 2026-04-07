@@ -75,6 +75,56 @@ from .static_error import (
     MustInLoop,
 )
 
+# class ASTNode(ABC): pass
+
+# # --- Program & Declarations ---
+# class Program(ASTNode): #decls:List[Decl]
+# class Decl(ASTNode): pass
+# class StructDecl(Decl): #name:str, members:List[MemberDecl]
+# class MemberDecl(ASTNode): #member_type:Type, name:str
+# class FuncDecl(Decl): #return_type:Optional[Type], name:str, params:List[Param], body:BlockStmt
+# class Param(ASTNode): #param_type:Type, name:str
+
+
+# # --- Types ---
+# class Type(ASTNode): pass
+# class IntType(Type): pass
+# class FloatType(Type): pass
+# class StringType(Type): pass
+# class VoidType(Type): pass
+# class StructType(Type): #struct_name:str
+
+# # --- Statements ---
+# class Stmt(ASTNode): pass
+# class BlockStmt(Stmt): #statements:List[Stmt]
+# class VarDecl(Stmt): #var_type:Optional[Type], name:str, init_value:Optional[Expr]
+# class IfStmt(Stmt): #condition:Expr, then_stmt:Stmt, else_stmt:Optional[Stmt]
+# class WhileStmt(Stmt): #condition:Expr, body:Stmt
+# class ForStmt(Stmt): #init:Optional[Union[VarDecl, ExprStmt]], condition:Optional[Expr], update:Optional[Expr], body:Stmt
+# class SwitchStmt(Stmt): #expr:Expr, cases:List[CaseStmt], default_case:Optional[DefaultStmt]
+# class CaseStmt(ASTNode): #expr:Expr, statements:List[Stmt]
+# class DefaultStmt(ASTNode): #statements:List[Stmt]
+# class BreakStmt(Stmt): pass
+# class ContinueStmt(Stmt): pass
+# class ReturnStmt(Stmt): #expr:Optional[Expr]
+# class ExprStmt(Stmt): #expr:Expr
+
+# # --- Expressions ---
+# class Expr(ASTNode): pass
+# class BinaryOp(Expr): #left:Expr, operator:str, right:Expr
+# class PrefixOp(Expr): #operator:str, operand:Expr
+# class PostfixOp(Expr): #operator:str, operand:Expr
+# class AssignExpr(Expr): #lhs:Expr, rhs:Expr
+# class MemberAccess(Expr): #obj:Expr, member:str
+# class FuncCall(Expr): #name:str, args:List[Expr]
+# class Identifier(Expr): #name:str
+# class StructLiteral(Expr): #values:List[Expr]
+
+# # --- Literals ---
+# class Literal(Expr): #value:Any
+# class IntLiteral(Literal): #value:int
+# class FloatLiteral(Literal): #value:float
+# class StringLiteral(Literal): #value:str
 
 class StaticChecker(ASTVisitor):
     def visit_program(self, node: "Program", o: Any = None):
@@ -172,10 +222,10 @@ class StaticChecker(ASTVisitor):
 
     # Literals
     def visit_int_literal(self, node: "IntLiteral", o: Any = None):
-        pass
+        return IntType()
 
     def visit_float_literal(self, node: "FloatLiteral", o: Any = None):
-        pass
+        return FloatType()
 
     def visit_string_literal(self, node: "StringLiteral", o: Any = None):
-        pass
+        return StringType()
