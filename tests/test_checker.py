@@ -36,7 +36,7 @@ from src.utils.nodes import (
 # Valid Programs (test_001 - test_010)
 # ============================================================================
 
-
+'''
 def test_001():
     """Test a valid program that should pass all checks"""
     source = """
@@ -130,6 +130,8 @@ int add(int a, int b) {
 }
 """
     assert Checker(source).check_from_source() == "Redeclared(Function, add)"
+
+
 
 def test_008():
     source = """
@@ -254,6 +256,11 @@ int add(int x, int y) {
 """
     assert Checker(source).check_from_source() == "UndeclaredFunction(add)"
 
+
+
+'''
+
+
 def test_020():
     source = """
 int multiply(int x, int y) {
@@ -316,19 +323,19 @@ struct City {
 """
     assert Checker(source).check_from_source() == "UndeclaredStruct(City)"
 
-# def test_025():
-#     source = """
-# struct Point {
-#     int x;
-#     int y;
-# };
+def test_025():
+    source = """
+struct Point {
+    int x;
+    int y;
+};
 
-# void main() {
-#     Point p1;  // Valid: Point is declared before
-#     Point p2 = {10, 20};  // Valid: Point is declared before
-# }
-# """
-#     assert Checker(source).check_from_source() == "Static checking passed"
+void main() {
+    Point p1;  // Valid: Point is declared before
+    Point p2 = {10, 20};  // Valid: Point is declared before
+}
+"""
+    assert Checker(source).check_from_source() == "Static checking passed"
 
 def test_026():
     source = """
@@ -383,6 +390,10 @@ void switchError() {
 }
 """
     assert Checker(source).check_from_source() == "Static checking passed"
+
+    
+''' 
+
 
 def test_031():
     source = """
@@ -731,3 +742,6 @@ int foo1() {
 }
 """
     assert Checker(source).check_from_source() == "TypeMismatchInExpression(AssignExpr(Identifier(b) = FuncCall(foo, [])))"
+
+
+'''

@@ -102,7 +102,8 @@ class Parser:
         except Exception as e:
             return str(e)
 
-
+from src.semantics.static_checker import StaticChecker
+from src.semantics.static_error import StaticError
 class Checker:
     """Class to perform static checking on the AST."""
 
@@ -128,5 +129,5 @@ class Checker:
                 return self.ast
             self.checker.check_program(self.ast)
             return "Static checking passed"
-        except Exception as e:
+        except StaticError as e:
             return str(e)

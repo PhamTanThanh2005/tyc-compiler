@@ -125,24 +125,115 @@ from .static_error import (
 # class IntLiteral(Literal): #value:int
 # class FloatLiteral(Literal): #value:float
 # class StringLiteral(Literal): #value:str
+class AutoType(Type):
+    pass
+class SymbolTable:
+    def __init__(self, name, mtype, params=None, is_defined=False, is_void=False):
+        self.name = name
+        self.mtype = mtype
+        self.params = params if params is not None else []
+        self.is_defined = is_defined
+        self.is_void = is_void
+
+    def __str__(self):
+        if self.params is not None:
+            return "Symbol("+self.name+","+str(self.mtype)+","+str(self.params)+","+str(self.is_defined)+")"
+        else:
+            return "Symbol("+self.name+","+str(self.mtype)+")"
+class Utils:
+    @staticmethod
+    def infer_type(env, name, mtype, for_function=False):
+        for symbol_list in env:
+            for symbol in symbol_list:
+                if symbol.name == name:       
+                    if for_function == False:
+                        if symbol.params is None:
+                            symbol.mtype = mtype
+                            return symbol.mtype
+                    else:
+                        if symbol.params is not None:
+                            symbol.mtype = mtype
+                            return symbol.mtype
 
 class StaticChecker(ASTVisitor):
+    def __init__(self):
+        self.global_env = [
+            SymbolTable("printInt", IntType(), [SymbolTable("value", IntType())], is_defined=True),
+            SymbolTable("printFloat", VoidType(), [SymbolTable("value", FloatType())], is_defined=True),
+            SymbolTable("printString", VoidType(), [SymbolTable("value", StringType())], is_defined=True),
+            SymbolTable("readInt", IntType(), [], is_defined=True),
+            SymbolTable("readFloat", FloatType(), [], is_defined=True),
+            SymbolTable("readString", StringType(), [], is_defined=True),
+        ]
+
+    def check_program(self, node: "Program"):
+        self.visit_program(node, None)
+
+    #decls:List[Decl]
     def visit_program(self, node: "Program", o: Any = None):
-        pass
+        o = [self.global_env]
+        for decl in node.decls:
+            o = self.visit(decl, o)
 
+    #name:str, members:List[MemberDecl]
     def visit_struct_decl(self, node: "StructDecl", o: Any = None):
-        pass
+        if any(sym.name == node.name for sym in o[0]):
+            raise Redeclared("Struct", node.name)
 
+        # Thân struct
+        env = [[]] + o
+
+        for member in node.members:
+            env = self.visit(member, env)
+
+        member_symbols = env[0]
+
+        return [[SymbolTable(node.name, StructType(node.name), params=member_symbols)] + o[0]] + o[1:]
+
+    #member_type:Type, name:str
     def visit_member_decl(self, node: "MemberDecl", o: Any = None):
-        pass
+        if isinstance(node.member_type, StructType):
+            found = False
+            for symbol_list in o:
+                for symbol in symbol_list:
+                    if isinstance(symbol.mtype, StructType) and  symbol.name == node.member_type.struct_name:
+                        found = True
+                        break
+                if found: break
+            if not found:
+                raise UndeclaredStruct(node.member_type.struct_name)
+        
+        return [[SymbolTable(node.name, node.member_type)] + o[0]] + o[1:]
 
+    #return_type:Optional[Type], name:str, params:List[Param], body:BlockStmt
     def visit_func_decl(self, node: "FuncDecl", o: Any = None):
-        pass
+        if any(sym.name == node.name for sym in o[0]):
+            raise Redeclared("Function", node.name)
+        
+        # Thân hàm
+        env = [[]] + o
+        param_symbols = []
 
+        for param in node.params:
+            env = self.visit(param, env)
+
+        param_symbols = env[0]
+
+        return_type = node.return_type if node.return_type else AutoType()
+
+        self.visit(node.body, env)
+    
+        return [[SymbolTable(node.name, return_type, params=param_symbols)] + o[0]] +o[1:]
+
+    #param_type:Type, name:str
     def visit_param(self, node: "Param", o: Any = None):
-        pass
+        if any(sym.name == node.name for sym in o[0]):
+            raise Redeclared("Parameter", node.name)
+        
+        return [[SymbolTable(node.name, node.param_type)] + o[0]] + o[1:]
 
-    # Type system
+
+    # ====== Type system  =======
     def visit_int_type(self, node: "IntType", o: Any = None):
         pass
 
@@ -155,15 +246,65 @@ class StaticChecker(ASTVisitor):
     def visit_void_type(self, node: "VoidType", o: Any = None):
         pass
 
+    #struct_name:str
     def visit_struct_type(self, node: "StructType", o: Any = None):
-        pass
+        return node
 
-    # Statements
+    # ===== Statements =====
+    #statements:List[Stmt]
     def visit_block_stmt(self, node: "BlockStmt", o: Any = None):
-        pass
+        block_env = [[]] + o
 
+        for stmt in node.statements:
+            if isinstance(stmt, VarDecl):
+                block_env = self.visit(stmt, block_env)
+            else:
+                self.visit(stmt, block_env)
+
+    #var_type:Optional[Type], name:str, init_value:Optional[Expr]
     def visit_var_decl(self, node: "VarDecl", o: Any = None):
-        pass
+        if any(sym.name == node.name for sym in o[0]):
+            raise Redeclared("Variable", node.name)
+        
+        var_type = node.var_type if node.var_type else AutoType()
+
+        if type(node.var_type) is StructType:
+            struct_symbol = None
+            for symbol_list in o:
+                for symbol in symbol_list:
+                    if symbol.name == node.var_type.struct_name and isinstance(symbol.mtype, StructType):
+                        struct_symbol = symbol
+                        break
+                if struct_symbol: break
+            if not struct_symbol:
+                raise UndeclaredStruct(node.var_type.struct_name)
+            
+            var_type = struct_symbol.mtype
+
+        if node.init_value:
+            init_type = self.visit(node.init_value, o)
+
+            if type(var_type) is AutoType:
+                if type(init_type) is AutoType:
+                    raise TypeCannotBeInferred(node)
+                var_type = init_type
+
+            elif isinstance(init_type, list):
+                if not type(var_type) is StructType or len(init_type) != len(struct_symbol.params):
+                    raise TypeMismatchInStatement(node)
+                for i in range(len(init_type)):
+                    if type(init_type[i]) is not type(struct_symbol.params[i].mtype):
+                        raise TypeMismatchInStatement(node)
+                    
+
+            elif type(var_type) is not type(init_type) and not(type(init_type) is AutoType):
+                raise TypeMismatchInStatement(node)
+
+            if type(init_type) is AutoType and isinstance(node.init_value, Identifier):
+                Utils.infer_type(o, node.init_value.name, var_type)
+        
+
+        return [[SymbolTable(node.name, var_type)] + o[0]] + o[1:]
 
     def visit_if_stmt(self, node: "IfStmt", o: Any = None):
         pass
@@ -195,32 +336,194 @@ class StaticChecker(ASTVisitor):
     def visit_expr_stmt(self, node: "ExprStmt", o: Any = None):
         pass
 
-    # Expressions
+    # ===== Expressions =====
+    #left:Expr, operator:str, right:Expr : EXP -> return type
     def visit_binary_op(self, node: "BinaryOp", o: Any = None):
-        pass
+        left_type = self.visit(node.left, o)
+        right_type = self.visit(node.right, o)
 
+        if type(left_type) is AutoType and type(right_type) is AutoType:
+                raise TypeCannotBeInferred(node)
+
+        if node.operator in ["+", "-", "*", "/"]:
+            if type(left_type) is AutoType:
+                if isinstance(node.left, Identifier):
+                    Utils.infer_type(o, node.left.name, right_type)
+                left_type = right_type
+
+            if type(right_type) is AutoType:
+                if isinstance(node.right, Identifier):
+                    Utils.infer_type(o, node.right.name, left_type)
+                right_type = left_type
+
+            if type(left_type) is type(right_type) and type(left_type) is IntType:
+                return left_type
+            if type(left_type) is FloatType or type(right_type) is FloatType:
+                return FloatType()
+            raise TypeMismatchInExpression(node)
+            
+        if node.operator in ['%', '&&', '||']:
+            if type(left_type) is AutoType and type(node.left) is Identifier:
+                Utils.infer_type(o, node.left.name, IntType())
+                left_type = IntType()
+            if type(right_type) is AutoType and type(node.right) is Identifier:
+                Utils.infer_type(o, node.right.name, IntType())
+                right_type = IntType()
+                
+            if type(left_type) is IntType and type(right_type) is IntType:
+                return IntType()
+            raise TypeMismatchInExpression(node)
+        
+        if node.operator in ["==", "!=", "<", "<=", ">", ">="]:
+            if type(left_type) is AutoType:
+                if isinstance(node.left, Identifier):
+                    Utils.infer_type(o, node.left.name, right_type)
+                return IntType()
+            if type(right_type) is AutoType:
+                if isinstance(node.right, Identifier):
+                    Utils.infer_type(o, node.right.name, left_type)
+                return IntType()
+            if type(left_type) is type(right_type) and isinstance(left_type, (IntType, FloatType)):
+                return IntType()
+            raise TypeMismatchInExpression(node)
+        
+
+    #operator:str, operand:Expr  : EXP -> return type
     def visit_prefix_op(self, node: "PrefixOp", o: Any = None):
-        pass
+        operand_type = self.visit(node.operand, o)
 
+        if node.operator in ["+", "-"]:
+            if type(operand_type) is AutoType:
+                raise TypeCannotBeInferred(node)
+            if type(operand_type) in [IntType, FloatType]:
+                return operand_type
+            raise TypeMismatchInExpression(node)
+        
+        if node.operator in ["++", "--"]:
+            if type(operand_type) is AutoType:
+                if isinstance(node.operand, Identifier):
+                    Utils.infer_type(o, node.operand.name, IntType())
+                return IntType()
+            if type(operand_type) is IntType:
+                return operand_type
+            raise TypeMismatchInExpression(node)
+        
+        if node.operator == "!":
+            if type(operand_type) is AutoType:
+                if isinstance(node.operand, Identifier):
+                    Utils.infer_type(o, node.operand.name, IntType())
+                return IntType()
+            if type(operand_type) is IntType:
+                return operand_type
+            raise TypeMismatchInExpression(node)
+
+    #operator:str, operand:Expr  : EXP -> return type
     def visit_postfix_op(self, node: "PostfixOp", o: Any = None):
-        pass
+        operand_type = self.visit(node.operand, o)
 
+        if node.operator in ["++", "--"]:
+            if type(operand_type) is AutoType:
+                if isinstance(node.operand, Identifier):
+                    Utils.infer_type(o, node.operand.name, IntType())
+                return IntType()
+            if type(operand_type) is IntType:
+                return operand_type
+            raise TypeMismatchInExpression(node)
+
+    #lhs:Expr, rhs:Expr : EXP -> return type
     def visit_assign_expr(self, node: "AssignExpr", o: Any = None):
-        pass
+        ltype = self.visit(node.lhs, o)
+        rtype = self.visit(node.rhs, o)
 
+        if type(ltype) is AutoType and type(rtype) is AutoType:
+            raise TypeCannotBeInferred(node)
+        if type(ltype) is AutoType:
+            if isinstance(node.lhs, Identifier):
+                Utils.infer_type(o, node.lhs.name, rtype)
+            return rtype
+        if type(rtype) is AutoType:
+            if isinstance(node.rhs, Identifier):
+                Utils.infer_type(o, node.rhs.name, ltype)
+            return ltype
+        if type(ltype) is type(rtype):
+            return ltype
+        raise TypeMismatchInExpression(node)
+    
+    #obj:Expr, member:str  : EXP -> return type
     def visit_member_access(self, node: "MemberAccess", o: Any = None):
-        pass
+        obj_type = self.visit(node.obj, o)
 
+        if type(obj_type) is AutoType:
+            raise TypeCannotBeInferred(node)
+        
+        if not isinstance(obj_type, StructType):
+            raise TypeMismatchInExpression(node)
+        
+        struct_name = obj_type.struct_name
+        struct_symbol = None
+
+        for symbol_list in o:
+            for symbol in symbol_list:
+                if symbol.name == struct_name and isinstance(symbol.mtype, StructType):
+                    struct_symbol = symbol
+                    break
+            if struct_symbol: break
+
+        if struct_symbol:
+            for mem_symbol in struct_symbol.params:
+                if mem_symbol.name == node.member:
+                    return mem_symbol.mtype
+            
+        raise TypeMismatchInExpression(node)
+
+    #name:str, args:List[Expr]  : EXP -> return type
     def visit_func_call(self, node: "FuncCall", o: Any = None):
-        pass
+        func_symbol = None
 
+        for symbol_list in o:
+            for symbol in symbol_list:
+                if symbol.name == node.name and not isinstance(symbol.mtype, StructType):
+                        func_symbol = symbol
+                        break
+            if func_symbol: break
+
+        if not func_symbol: 
+            raise UndeclaredFunction(node.name)
+        
+        if len(func_symbol.params) != len(node.args):
+            raise TypeMismatchInExpression(node)
+        
+        for i in range(len(node.args)):
+            arg_type = self.visit(node.args[i], o)
+            param_type = func_symbol.params[i].mtype
+
+            if type(arg_type) is AutoType:
+                if isinstance(node.args[i], Identifier):
+                    Utils.infer_type(o, node.args[i].name, param_type)
+                arg_type = param_type
+
+            if type(arg_type) is not type(param_type):
+                raise TypeMismatchInExpression(node)
+            
+        return func_symbol.mtype
+
+    #name:str : EXP -> return type
     def visit_identifier(self, node: "Identifier", o: Any = None):
-        pass
-
+        for symbol_list in o:
+            for symbol in symbol_list:
+                if symbol.name == node.name:
+                    return symbol.mtype
+        raise UndeclaredIdentifier(node.name)
+            
+    #values:List[Expr] : EXP -> return type
     def visit_struct_literal(self, node: "StructLiteral", o: Any = None):
-        pass
+        fields = []
+        for value in node.values:
+            t = self.visit(value, o)
+            fields.append(t)
+        return fields
 
-    # Literals
+    # ===== Literals =====
     def visit_int_literal(self, node: "IntLiteral", o: Any = None):
         return IntType()
 
