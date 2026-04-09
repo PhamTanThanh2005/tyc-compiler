@@ -126,7 +126,9 @@ from .static_error import (
 # class FloatLiteral(Literal): #value:float
 # class StringLiteral(Literal): #value:str
 class AutoType(Type):
-    pass
+    def accept(self, visitor, param):
+        pass
+
 class SymbolTable:
     def __init__(self, name, mtype, params=None, is_defined=False, is_void=False):
         self.name = name
@@ -146,14 +148,9 @@ class Utils:
         for symbol_list in env:
             for symbol in symbol_list:
                 if symbol.name == name:       
-                    if for_function == False:
-                        if symbol.params is None:
-                            symbol.mtype = mtype
-                            return symbol.mtype
-                    else:
-                        if symbol.params is not None:
-                            symbol.mtype = mtype
-                            return symbol.mtype
+                    if type(symbol.mtype) is AutoType:
+                        symbol.mtype = mtype
+                    return symbol.mtype
 
 class StaticChecker(ASTVisitor):
     def __init__(self):
@@ -220,10 +217,15 @@ class StaticChecker(ASTVisitor):
         param_symbols = env[0]
 
         return_type = node.return_type if node.return_type else AutoType()
+        func_symbol = SymbolTable(node.name, return_type, params=param_symbols)
+        
+        o = [[func_symbol] + o[0]] + o[1:]
+        env = [[SymbolTable("FunctionContext", func_symbol)] + env[0]] + env[1:]
 
         self.visit(node.body, env)
     
-        return [[SymbolTable(node.name, return_type, params=param_symbols)] + o[0]] +o[1:]
+        # return [[SymbolTable(node.name, return_type, params=param_symbols)] + o[0]] +o[1:]
+        return o
 
     #param_type:Type, name:str
     def visit_param(self, node: "Param", o: Any = None):
@@ -251,6 +253,9 @@ class StaticChecker(ASTVisitor):
         return node
 
     # ===== Statements =====
+    # def visit_assign_stmt(self, node: "AssignStmt", o: Any = None):
+    #     pass
+
     #statements:List[Stmt]
     def visit_block_stmt(self, node: "BlockStmt", o: Any = None):
         block_env = [[]] + o
@@ -296,7 +301,6 @@ class StaticChecker(ASTVisitor):
                     if type(init_type[i]) is not type(struct_symbol.params[i].mtype):
                         raise TypeMismatchInStatement(node)
                     
-
             elif type(var_type) is not type(init_type) and not(type(init_type) is AutoType):
                 raise TypeMismatchInStatement(node)
 
@@ -306,35 +310,168 @@ class StaticChecker(ASTVisitor):
 
         return [[SymbolTable(node.name, var_type)] + o[0]] + o[1:]
 
+    #condition:Expr, then_stmt:Stmt, else_stmt:Optional[Stmt]
     def visit_if_stmt(self, node: "IfStmt", o: Any = None):
-        pass
+        cond_type = self.visit(node.condition, o)
 
+        if not isinstance(cond_type, IntType):
+            raise TypeMismatchInStatement(node)   
+
+        self.visit(node.then_stmt, o)
+
+        if node.else_stmt:
+            self.visit(node.else_stmt, o)            
+
+    #condition:Expr, body:Stmt
     def visit_while_stmt(self, node: "WhileStmt", o: Any = None):
-        pass
+        cond_type = self.visit(node.condition, o)
 
+        if not isinstance(cond_type, IntType):
+            raise TypeMismatchInStatement(node)
+        
+        loop_env = [[SymbolTable("Context", node)]] + o
+        
+        self.visit(node.body, loop_env)
+
+    # init:Optional[Union[VarDecl, ExprStmt]] : # VarDecl, ExprStmt, or None
+    # condition:Optional[Expr]
+    # update:Optional[Expr]  # Expr or None (PrefixOp, PostfixOp, or AssignExpr)
+    # body:Stmt
     def visit_for_stmt(self, node: "ForStmt", o: Any = None):
-        pass
 
+        env =[[]] + o
+        if node.init:
+            if isinstance(node.init, VarDecl):
+                env = self.visit(node.init, env)
+            elif isinstance(node.init, ExprStmt):
+                self.visit(node.init, env)
+            else:
+                raise TypeMismatchInStatement(node)
+
+        if node.condition:
+            cond_type = self.visit(node.condition, env)
+            if type(cond_type) is AutoType:
+                if isinstance(node.condition, Identifier):
+                    Utils.infer_type(env, node.condition.name, IntType())
+                cond_type = IntType()
+
+            if not isinstance(cond_type, IntType):
+                raise TypeMismatchInStatement(node)
+        
+        if node.update:
+            if isinstance(node.update, (PrefixOp, PostfixOp, AssignExpr)):
+                self.visit(node.update, env)
+            else:
+                raise TypeMismatchInStatement(node)
+        
+        loop_env = [[SymbolTable("Context", node)]] + env
+
+        self.visit(node.body, loop_env)
+        
+    #expr:Expr, cases:List[CaseStmt], default_case:Optional[DefaultStmt]
     def visit_switch_stmt(self, node: "SwitchStmt", o: Any = None):
-        pass
+        exp_type = self.visit(node.expr, o)
 
+        if type(exp_type) is AutoType:
+            if isinstance(node.expr, Identifier):
+                Utils.infer_type(o, node.expr.name, IntType())
+            exp_type = IntType()
+
+        if not isinstance(exp_type, IntType):
+            raise TypeMismatchInStatement(node)
+        
+        switch_env = [[SymbolTable("Context", node)]] + o
+        
+        for case in node.cases:
+            self.visit(case, switch_env)
+
+        if node.default_case:
+            self.visit(node.default_case, switch_env)
+
+    #expr:Expr, statements:List[Stmt]
     def visit_case_stmt(self, node: "CaseStmt", o: Any = None):
-        pass
+        case_type = self.visit(node.expr, o)
 
+        if type(case_type) is AutoType:
+            if isinstance(node.expr, Identifier):
+                Utils.infer_type(o, node.expr.name, IntType())
+            case_type = IntType()
+
+        if not isinstance(case_type, IntType):
+            raise TypeMismatchInStatement(node)
+        
+        case_env = [[]] + o
+        for stmt in node.statements:
+            if isinstance(stmt, VarDecl):
+                case_env = self.visit(stmt, case_env)
+            else:
+                self.visit(stmt, case_env)
+
+    #statements:List[Stmt]
     def visit_default_stmt(self, node: "DefaultStmt", o: Any = None):
-        pass
+        def_env = [[]] + o
+
+        for stmt in node.statements:
+            if isinstance(stmt, VarDecl):
+                def_env = self.visit(stmt, def_env)
+            else:
+                self.visit(stmt, def_env)
 
     def visit_break_stmt(self, node: "BreakStmt", o: Any = None):
-        pass
+        for symbol_list in o:
+            for symbol in symbol_list:
+                if symbol.name == "Context" and isinstance(symbol.mtype, (WhileStmt, ForStmt, SwitchStmt)):
+                    return
+        raise MustInLoop(node)
 
     def visit_continue_stmt(self, node: "ContinueStmt", o: Any = None):
-        pass
-
+        for symbol_list in o:
+            for symbol in symbol_list:
+                if symbol.name == "Context" and isinstance(symbol.mtype, (WhileStmt, ForStmt)):
+                    return
+        
+        raise MustInLoop(node)
+    
+    #expr:Optional[Expr]
     def visit_return_stmt(self, node: "ReturnStmt", o: Any = None):
-        pass
+        
+        if node.expr:
+            return_type = self.visit(node.expr, o)
+        else:
+            return_type = VoidType()
 
+        func_symbol = None
+        for symbol_list in o:
+            for symbol in symbol_list:
+                if symbol.name == "FunctionContext":
+                    func_symbol = symbol.mtype
+                    break
+            if func_symbol: break
+        
+        if not func_symbol: return
+
+        decl_type = func_symbol.mtype
+
+        if type(decl_type) is AutoType and type(return_type) is AutoType:
+            raise TypeCannotBeInferred(node)
+        
+        if type(decl_type) is AutoType:
+            func_symbol.mtype = return_type
+            decl_type = return_type
+
+        elif type(return_type) is AutoType:
+            if isinstance(node.expr, Identifier):
+                Utils.infer_type(o, node.expr.name, decl_type)
+            return_type = decl_type
+        
+        if type(decl_type) is type(return_type):
+            return
+        
+        raise TypeMismatchInStatement(node)
+
+    #expr:Expr
     def visit_expr_stmt(self, node: "ExprStmt", o: Any = None):
-        pass
+        self.visit(node.expr, o)
 
     # ===== Expressions =====
     #left:Expr, operator:str, right:Expr : EXP -> return type
@@ -342,10 +479,10 @@ class StaticChecker(ASTVisitor):
         left_type = self.visit(node.left, o)
         right_type = self.visit(node.right, o)
 
-        if type(left_type) is AutoType and type(right_type) is AutoType:
-                raise TypeCannotBeInferred(node)
-
         if node.operator in ["+", "-", "*", "/"]:
+            if type(left_type) is AutoType and type(right_type) is AutoType:
+                raise TypeCannotBeInferred(node.left.name)
+            
             if type(left_type) is AutoType:
                 if isinstance(node.left, Identifier):
                     Utils.infer_type(o, node.left.name, right_type)
@@ -400,6 +537,8 @@ class StaticChecker(ASTVisitor):
             raise TypeMismatchInExpression(node)
         
         if node.operator in ["++", "--"]:
+            if not isinstance(node.operand, (Identifier, MemberAccess)):
+                raise TypeMismatchInExpression(node)
             if type(operand_type) is AutoType:
                 if isinstance(node.operand, Identifier):
                     Utils.infer_type(o, node.operand.name, IntType())
@@ -413,7 +552,7 @@ class StaticChecker(ASTVisitor):
                 if isinstance(node.operand, Identifier):
                     Utils.infer_type(o, node.operand.name, IntType())
                 return IntType()
-            if type(operand_type) is IntType:
+            if isinstance(operand_type, IntType):
                 return operand_type
             raise TypeMismatchInExpression(node)
 
@@ -422,21 +561,26 @@ class StaticChecker(ASTVisitor):
         operand_type = self.visit(node.operand, o)
 
         if node.operator in ["++", "--"]:
+            if not isinstance(node.operand, (Identifier, MemberAccess)):
+                raise TypeMismatchInExpression(node)
             if type(operand_type) is AutoType:
                 if isinstance(node.operand, Identifier):
                     Utils.infer_type(o, node.operand.name, IntType())
                 return IntType()
-            if type(operand_type) is IntType:
+            if isinstance(operand_type, IntType):
                 return operand_type
             raise TypeMismatchInExpression(node)
 
     #lhs:Expr, rhs:Expr : EXP -> return type
     def visit_assign_expr(self, node: "AssignExpr", o: Any = None):
+        if not isinstance(node.lhs, (Identifier, MemberAccess)):
+            raise TypeMismatchInExpression(node)
+        
         ltype = self.visit(node.lhs, o)
         rtype = self.visit(node.rhs, o)
 
         if type(ltype) is AutoType and type(rtype) is AutoType:
-            raise TypeCannotBeInferred(node)
+            raise TypeCannotBeInferred(node.lhs.name)
         if type(ltype) is AutoType:
             if isinstance(node.lhs, Identifier):
                 Utils.infer_type(o, node.lhs.name, rtype)
@@ -447,6 +591,8 @@ class StaticChecker(ASTVisitor):
             return ltype
         if type(ltype) is type(rtype):
             return ltype
+        # if isinstance(ltype, FloatType) and isinstance(rtype, IntType):
+        #     return FloatType()
         raise TypeMismatchInExpression(node)
     
     #obj:Expr, member:str  : EXP -> return type

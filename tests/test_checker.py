@@ -35,8 +35,6 @@ from src.utils.nodes import (
 # ============================================================================
 # Valid Programs (test_001 - test_010)
 # ============================================================================
-
-'''
 def test_001():
     """Test a valid program that should pass all checks"""
     source = """
@@ -257,10 +255,6 @@ int add(int x, int y) {
     assert Checker(source).check_from_source() == "UndeclaredFunction(add)"
 
 
-
-'''
-
-
 def test_020():
     source = """
 int multiply(int x, int y) {
@@ -297,6 +291,8 @@ struct Point {
 """
     assert Checker(source).check_from_source() == "UndeclaredStruct(Point)"
 
+
+
 def test_023():
     source = """
 void test() {
@@ -322,6 +318,7 @@ struct City {
 };
 """
     assert Checker(source).check_from_source() == "UndeclaredStruct(City)"
+
 
 def test_025():
     source = """
@@ -391,8 +388,6 @@ void switchError() {
 """
     assert Checker(source).check_from_source() == "Static checking passed"
 
-    
-''' 
 
 
 def test_031():
@@ -565,6 +560,7 @@ void memberAccessError() {
 }
 """
     assert Checker(source).check_from_source() == "TypeMismatchInExpression(MemberAccess(Identifier(p).z))"
+
 
 def test_046():
     source = """
@@ -743,5 +739,14 @@ int foo1() {
 """
     assert Checker(source).check_from_source() == "TypeMismatchInExpression(AssignExpr(Identifier(b) = FuncCall(foo, [])))"
 
-
-'''
+def test_62():
+        # Trả lại dưới dạng raw string mã nguồn
+        source = """
+        void main() {
+            auto x;
+            auto y;
+            auto z = x + y;
+        }
+        """
+        expected = "TypeCannotBeInferred(x)"
+        assert Checker(source).check_from_source() == expected
