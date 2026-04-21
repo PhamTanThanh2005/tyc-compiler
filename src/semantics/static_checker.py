@@ -164,23 +164,29 @@ class StaticChecker(ASTVisitor):
             SymbolTable("readString", StringType(), [], is_defined=True),
         ]
 
-    def is_constant_integer_expression(self, expr_node):
-        """Kiểm tra xem một AST Node có phải là biểu thức hằng số nguyên hợp lệ cho nhãn case không"""
+    def is_constant_integer_expression(self, expr_node, o=None):
+        """Kiểm tra cấu trúc AST có CHÍNH XÁC là biểu thức hằng số nguyên lúc compile time hay không"""
         if isinstance(expr_node, IntLiteral):
             return True
-
-        if isinstance(expr_node, PrefixOp) and expr_node.operator in ["+", "-"]:
-            return self.is_constant_integer_expression(expr_node.operand)
-
-        if isinstance(expr_node, BinaryOp) and expr_node.operator in ["+", "-", "*", "/", "%"]:
-            return self.is_constant_integer_expression(expr_node.left) and self.is_constant_integer_expression(expr_node.right)
-            
+    
+        if isinstance(expr_node, PrefixOp) and expr_node.operator in ["+", "-", "!"]:
+            return self.is_constant_integer_expression(expr_node.operand, o)
+        
+        binary_ops = [
+            "+", "-", "*", "/", "%",
+            "==", "!=", "<", "<=", ">", ">=",
+            "&&", "||"
+        ]
+        if isinstance(expr_node, BinaryOp) and expr_node.operator in binary_ops:
+            return (self.is_constant_integer_expression(expr_node.left, o) and 
+                    self.is_constant_integer_expression(expr_node.right, o))
+                
         return False
     
     def get_struct_def(self, struct_name: str, o : Any):
         for symbol_list in o:
             for symbol in symbol_list:
-                if symbol.name == struct_name and isinstance(symbol.mtype, StructType):
+                if symbol.name == struct_name and isinstance(getattr(symbol, "node", None), StructDecl):
                     return symbol
         return None
     
@@ -197,6 +203,16 @@ class StaticChecker(ASTVisitor):
         for symbol in o[0]:
             if type(symbol.mtype) is AutoType and symbol.name not in ["printInt", "readInt", "printFloat", "printString", "readFloat", "readString"]:
                 raise TypeCannotBeInferred(node)
+            
+        # has_valid_main = False
+        # for symbol in o[0]:
+        #     if symbol.name == "main" and isinstance(getattr(symbol, "node", None), FuncDecl):
+        #         if len(symbol.params) == 0 and isinstance(symbol.mtype, VoidType):
+        #             has_valid_main = True
+        #             break
+            
+        # if not has_valid_main:
+        #     raise UndeclaredFunction("main")
 
     #name:str, members:List[MemberDecl]
     def visit_struct_decl(self, node: "StructDecl", o: Any = None):
@@ -211,7 +227,7 @@ class StaticChecker(ASTVisitor):
 
         member_symbols = env[0][::-1]
 
-        return [[SymbolTable(node.name, StructType(node.name), params=member_symbols)] + o[0]] + o[1:]
+        return [[SymbolTable(node.name, StructType(node.name), params=member_symbols, node=node)] + o[0]] + o[1:]
 
     #member_type:Type, name:str
     def visit_member_decl(self, node: "MemberDecl", o: Any = None):
@@ -233,7 +249,21 @@ class StaticChecker(ASTVisitor):
 
     #return_type:Optional[Type], name:str, params:List[Param], body:BlockStmt
     def visit_func_decl(self, node: "FuncDecl", o: Any = None):
-        if any(sym.name == node.name and not isinstance(sym.mtype, StructType) for sym in o[0]):
+        if isinstance(node.return_type, StructType):
+            struct_exists = False
+            for symbol_list in o:
+                for sym in symbol_list:
+                    if sym.name == node.return_type.struct_name and isinstance(getattr(sym, "node", None), StructDecl):
+                        struct_exists = True
+                        break
+                if struct_exists: break
+            
+            if not struct_exists:
+                raise UndeclaredStruct(node.return_type.struct_name)
+            
+        built_ins = ["readInt", "readFloat", "readString", "printInt", "printFloat", "printString"]
+
+        if any(sym.name == node.name and (isinstance(getattr(sym, "node", None), FuncDecl) or sym.name in built_ins) for sym in o[0]):
             raise Redeclared("Function", node.name)
         
         # Thân hàm
@@ -246,19 +276,13 @@ class StaticChecker(ASTVisitor):
         param_symbols = env[0][::-1]
 
         return_type = node.return_type if node.return_type else AutoType()
-        func_symbol = SymbolTable(node.name, return_type, params=param_symbols)
+        func_symbol = SymbolTable(node.name, return_type, params=param_symbols, node=node)
         
         o = [[func_symbol] + o[0]] + o[1:]
         env = [[SymbolTable("FunctionContext", func_symbol)] + param_symbols] + o
 
         self.visit(node.body, env)
     
-        # return [[SymbolTable(node.name, return_type, params=param_symbols)] + o[0]] +o[1:]
-        # for stmt in node.body.statements:
-        #     if isinstance(stmt, (VarDecl, ForStmt)):
-        #         env = self.visit(stmt, env)
-        #     else:
-        #         self.visit(stmt, env)
         if type(func_symbol.mtype) is AutoType:
             func_symbol.mtype = VoidType()
         
@@ -316,7 +340,6 @@ class StaticChecker(ASTVisitor):
             else:
                 self.visit(stmt, block_env)
 
-        # Kiểm tra sau khi các biến có được sử dụng hay không
         for symbol in block_env[0]:
             if type(symbol.mtype) is AutoType and symbol.name not in ["Context", "FunctionContext"]:
                 raise TypeCannotBeInferred(node)
@@ -357,63 +380,51 @@ class StaticChecker(ASTVisitor):
         if node.init_value:
             init_type = self.visit(node.init_value, o)
 
-            # if type(var_type) is AutoType:
-            #     if type(init_type) is AutoType:
-            #         raise TypeCannotBeInferred(node)
-            #     var_type = init_type
+            # if isinstance(node.init_value, StructLiteral):
+            #     raise TypeCannotBeInferred(node)
+
+            # if isinstance(init_type, VoidType):
+            #     raise TypeCannotBeInferred(node)
 
             if isinstance(init_type, list):
                 if type(var_type) is AutoType:
-                    raise TypeCannotBeInferred(node) # auto p = {1, 2}
-                
+                    raise TypeCannotBeInferred(node)
                 if not isinstance(var_type, StructType):
-                    raise TypeMismatchInStatement(node) # int x = {1, 2}
-                
-                struct_def = self.get_struct_def(var_type.struct_name, o)
+                    raise TypeMismatchInStatement(node)
 
-                if len(init_type) != len(struct_def.params):
-                    raise TypeMismatchInExpression(node.init_value)
-                
-                for i in range(len(init_type)):
-                    if type(init_type[i]) is AutoType:
-                        if isinstance(node.init_value.values[i], Identifier):
-                            expected_type = struct_def.params[i].mtype
-                            Utils.infer_type(o, node.init_value.values[i].name, expected_type)
-                            init_type[i] = expected_type
-
-                    if type(init_type[i]) is not type(struct_def.params[i].mtype):
-                        raise TypeMismatchInExpression(node.init_value)
-                
+                # Gọi helper đệ quy
+                self.validate_struct_literal(init_type, var_type, o, node.init_value)
                 init_type = var_type
-                    
+                                
             else:
-                # if type(var_type) is not type(init_type) and not(type(init_type) is AutoType):
-                #     raise TypeMismatchInStatement(node)
-
-                # if type(init_type) is AutoType and isinstance(node.init_value, Identifier):
-                #     Utils.infer_type(o, node.init_value.name, var_type)
                 if type(var_type) is AutoType and type(init_type) is AutoType:
                     raise TypeCannotBeInferred(node)
                 
                 if type(var_type) is AutoType:
                     var_type = init_type
-                
-                if type(init_type) is AutoType:
-                    if isinstance(node.init_value, Identifier):
+                else:
+                    if type(init_type) is AutoType:
+                        if not isinstance(node.init_value, Identifier):
+                            raise TypeCannotBeInferred(node.init_value)
+                        
+                        # -------------------------------------------------
                         Utils.infer_type(o, node.init_value.name, var_type)
                         init_type = var_type
-                    else:
-                        raise TypeCannotBeInferred(node)
+                        # -------------------------------------------------
 
-                if type(var_type) is not type(init_type):
+                if type(var_type) is not type(init_type) or isinstance(var_type, VoidType):
                     raise TypeMismatchInStatement(node)
                 
                 if isinstance(var_type, StructType) and isinstance(init_type, StructType):
                     if var_type.struct_name != init_type.struct_name:
                         raise TypeMismatchInStatement(node)
 
+        if isinstance(var_type, VoidType):
+            raise TypeMismatchInStatement(node)
+        
         return [[SymbolTable(node.name, var_type, node=node)] + o[0]] + o[1:]
-
+    
+    
     #condition:Expr, then_stmt:Stmt, else_stmt:Optional[Stmt]
     def visit_if_stmt(self, node: "IfStmt", o: Any = None):
         cond_type = self.visit(node.condition, o)
@@ -422,16 +433,21 @@ class StaticChecker(ASTVisitor):
         if type(cond_type) is AutoType:
             if isinstance(node.condition, Identifier):
                 Utils.infer_type(o, node.condition.name, IntType())
-            cond_type = IntType()
+                cond_type = IntType()
+            elif isinstance(node.condition, FuncCall):
+                Utils.infer_type(o, node.condition.name, IntType()) # Infer cho hàm
+                cond_type = IntType()
+            else:
+                raise TypeCannotBeInferred(node)
         # --------------------------------------------------------
 
         if not isinstance(cond_type, IntType):
-            raise TypeMismatchInStatement(node)   
+            raise TypeMismatchInStatement(node)  
 
-        self.visit(node.then_stmt, o)
+        self.visit(node.then_stmt, [[]] + o)
 
         if node.else_stmt:
-            self.visit(node.else_stmt, o)            
+            self.visit(node.else_stmt, [[]] + o)          
 
     #condition:Expr, body:Stmt
     def visit_while_stmt(self, node: "WhileStmt", o: Any = None):
@@ -441,7 +457,12 @@ class StaticChecker(ASTVisitor):
         if type(cond_type) is AutoType:
             if isinstance(node.condition, Identifier):
                 Utils.infer_type(o, node.condition.name, IntType())
-            cond_type = IntType()
+                cond_type = IntType()
+            elif isinstance(node.condition, FuncCall):
+                Utils.infer_type(o, node.condition.name, IntType()) # Infer cho hàm
+                cond_type = IntType()
+            else:
+                raise TypeCannotBeInferred(node)
         # --------------------------------------------------------
 
         if not isinstance(cond_type, IntType):
@@ -470,14 +491,24 @@ class StaticChecker(ASTVisitor):
             if type(cond_type) is AutoType:
                 if isinstance(node.condition, Identifier):
                     Utils.infer_type(o, node.condition.name, IntType())
-                cond_type = IntType()
+                    cond_type = IntType()
+                elif isinstance(node.condition, FuncCall):
+                    Utils.infer_type(o, node.condition.name, IntType()) # Infer cho hàm
+                    cond_type = IntType()
+                else:
+                    raise TypeCannotBeInferred(node)
 
             if not isinstance(cond_type, IntType):
                 raise TypeMismatchInStatement(node)
         
         if node.update:
             if isinstance(node.update, (PrefixOp, PostfixOp, AssignExpr)):
-                self.visit(node.update, o)
+                try:
+                    self.visit(node.update, o)
+                except TypeMismatchInExpression as e:
+                    if isinstance(node.update, AssignExpr) and getattr(e, "mismatch_node", None) is node.update:
+                        raise TypeMismatchInStatement(node)
+                    raise e
             else:
                 raise TypeMismatchInStatement(node)
         
@@ -494,7 +525,12 @@ class StaticChecker(ASTVisitor):
         if type(exp_type) is AutoType:
             if isinstance(node.expr, Identifier):
                 Utils.infer_type(o, node.expr.name, IntType())
-            exp_type = IntType()
+                exp_type = IntType()
+            elif isinstance(node.expr, FuncCall):
+                Utils.infer_type(o, node.expr.name, IntType()) # Infer cho hàm
+                exp_type = IntType()
+            else:
+                raise TypeCannotBeInferred(node)
 
         if not isinstance(exp_type, IntType):
             raise TypeMismatchInStatement(node)
@@ -502,42 +538,68 @@ class StaticChecker(ASTVisitor):
         switch_env = [[SymbolTable("Context", node)]] + o
         
         for case in node.cases:
-            self.visit(case, switch_env)
+            try:
+                self.visit(case.expr, o)
+            except (TypeCannotBeInferred, TypeMismatchInExpression):
+                pass
+            if not self.is_constant_integer_expression(case.expr, o):
+                raise TypeMismatchInStatement(node)
+            
+        for case in node.cases:
+            switch_env = self.visit(case, switch_env)
 
         if node.default_case:
             self.visit(node.default_case, switch_env)
+
+        for symbol in switch_env[0]:
+            if type(symbol.mtype) is AutoType and symbol.name not in ["Context", "FunctionContext"]:
+                raise TypeCannotBeInferred(node)
+
+
 
     #expr:Expr, statements:List[Stmt]
     def visit_case_stmt(self, node: "CaseStmt", o: Any = None):
         case_type = self.visit(node.expr, o)
 
-        if type(case_type) is AutoType:
-            if isinstance(node.expr, Identifier):
-                Utils.infer_type(o, node.expr.name, IntType())
-            case_type = IntType()
+        # if type(case_type) is AutoType:
+        #     raise TypeCannotBeInferred(node)
 
         if not isinstance(case_type, IntType):
             raise TypeMismatchInStatement(node)
     
-        if not self.is_constant_integer_expression(node.expr):
-            raise TypeMismatchInStatement(node)
+        # if not self.is_constant_integer_expression(node.expr, o):
+        #     raise TypeMismatchInStatement(o if isinstance(o, SwitchStmt) else node)
         
-        case_env = [[]] + o
+        # case_env = [[]] + o
+        # for stmt in node.statements:
+        #     if isinstance(stmt, (VarDecl, ForStmt)):
+        #         case_env = self.visit(stmt, case_env)
+        #     else:
+        #         self.visit(stmt, case_env)
+
         for stmt in node.statements:
             if isinstance(stmt, (VarDecl, ForStmt)):
-                case_env = self.visit(stmt, case_env)
+                o = self.visit(stmt, o)
             else:
-                self.visit(stmt, case_env)
+                self.visit(stmt, o)
+            
+        return o
 
     #statements:List[Stmt]
     def visit_default_stmt(self, node: "DefaultStmt", o: Any = None):
-        def_env = [[]] + o
+        # def_env = [[]] + o
 
+        # for stmt in node.statements:
+        #     if isinstance(stmt, (VarDecl, ForStmt)):
+        #         def_env = self.visit(stmt, def_env)
+        #     else:
+        #         self.visit(stmt, def_env)
         for stmt in node.statements:
             if isinstance(stmt, (VarDecl, ForStmt)):
-                def_env = self.visit(stmt, def_env)
+                o = self.visit(stmt, o)
             else:
-                self.visit(stmt, def_env)
+                self.visit(stmt, o)
+        return o
 
     def visit_break_stmt(self, node: "BreakStmt", o: Any = None):
         for symbol_list in o:
@@ -556,7 +618,6 @@ class StaticChecker(ASTVisitor):
     
     #expr:Optional[Expr]
     def visit_return_stmt(self, node: "ReturnStmt", o: Any = None):
-        
         if node.expr:
             return_type = self.visit(node.expr, o)
         else:
@@ -574,33 +635,54 @@ class StaticChecker(ASTVisitor):
 
         decl_type = func_symbol.mtype
 
-        if type(decl_type) is AutoType and type(return_type) is AutoType:
-            raise TypeCannotBeInferred(node)
-        
+        if isinstance(return_type, list):
+            if type(decl_type) is AutoType:
+                raise TypeCannotBeInferred(node)
+            
+            if not isinstance(decl_type, StructType):
+                raise TypeMismatchInStatement(node)
+            
+            struct_def = self.get_struct_def(decl_type.struct_name, o)
+            if len(return_type) != len(struct_def.params):
+                raise TypeMismatchInExpression(node.expr)
+            
+            for i in range(len(return_type)):
+                if type(return_type[i]) is AutoType:
+                    if isinstance(node.expr.values[i], Identifier):
+                        expected_member_type = struct_def.params[i].mtype
+                        Utils.infer_type(o, node.expr.values[i].name, expected_member_type)
+                        return_type[i] = expected_member_type
+
+                if type(return_type[i]) is not type(struct_def.params[i].mtype):
+                    raise TypeMismatchInExpression(node.expr)
+            
+            return_type = decl_type
+
         if type(decl_type) is AutoType:
+            if type(return_type) is AutoType:
+                raise TypeCannotBeInferred(node)
+            
             func_symbol.mtype = return_type
             decl_type = return_type
-
+            
         elif type(return_type) is AutoType:
-            if isinstance(node.expr, Identifier):
-                Utils.infer_type(o, node.expr.name, decl_type)
-            return_type = decl_type
+            raise TypeCannotBeInferred(node)
         
-        if type(decl_type) is type(return_type):
-            return
-        
-        raise TypeMismatchInStatement(node)
+        if type(decl_type) is not type(return_type):
+             raise TypeMismatchInStatement(node)
 
+        if isinstance(decl_type, StructType):
+            if decl_type.struct_name != return_type.struct_name:
+                raise TypeMismatchInStatement(node)
+    
     #expr:Expr
     def visit_expr_stmt(self, node: "ExprStmt", o: Any = None):
-        # self.visit(node.expr, o)
         try:
             self.visit(node.expr, o)
         except TypeMismatchInExpression as e:
-            if str(e).startswith("TypeMismatchInExpression(AssignExpr"):
+            if isinstance(node.expr, AssignExpr) and getattr(e, "mismatch_node", None) is node.expr:
                 raise TypeMismatchInStatement(node)
-            else:
-                raise e
+            raise e
 
     # ===== Expressions =====
     #left:Expr, operator:str, right:Expr : EXP -> return type
@@ -608,67 +690,79 @@ class StaticChecker(ASTVisitor):
         left_type = self.visit(node.left, o)
         right_type = self.visit(node.right, o)
 
+        if isinstance(node.left, StructLiteral) or isinstance(node.right, StructLiteral):
+            raise TypeMismatchInExpression(node)
+
+
         if node.operator in ["+", "-", "*", "/"]:
             if type(left_type) is AutoType and type(right_type) is AutoType:
                 raise TypeCannotBeInferred(node)
             
             if type(left_type) is AutoType:
-                if type(right_type) not in [IntType, FloatType]:
+                # CHỈ suy diễn nếu vế kia là IntLiteral!
+                if isinstance(node.right, IntLiteral):
+                    if isinstance(node.left, Identifier):
+                        Utils.infer_type(o, node.left.name, IntType())
+                        left_type = IntType()
+                    else:
+                        raise TypeCannotBeInferred(node)
+                else:
                     raise TypeCannotBeInferred(node)
-                
-                if isinstance(node.left, Identifier):
-                    Utils.infer_type(o, node.left.name, right_type)
-                    left_type = right_type
 
             if type(right_type) is AutoType:
-                if type(left_type) not in [IntType, FloatType]:
+                # CHỈ suy diễn nếu vế kia là IntLiteral!
+                if isinstance(node.left, IntLiteral):
+                    if isinstance(node.right, Identifier):
+                        Utils.infer_type(o, node.right.name, IntType())
+                        right_type = IntType()
+                    else:
+                        raise TypeCannotBeInferred(node)
+                else:
                     raise TypeCannotBeInferred(node)
-                
-                if isinstance(node.right, Identifier):
-                    Utils.infer_type(o, node.right.name, left_type)
-                    right_type = left_type
 
             if type(left_type) is AutoType or type(right_type) is AutoType:
                 return AutoType()
 
-            if type(left_type) is type(right_type) and type(left_type) is IntType:
-                return left_type
-            if type(left_type) is FloatType or type(right_type) is FloatType:
+            if type(left_type) is type(right_type) and isinstance(left_type, IntType):
+                return IntType()
+            if isinstance(left_type, (IntType, FloatType)) and isinstance(right_type, (IntType, FloatType)):
                 return FloatType()
             raise TypeMismatchInExpression(node)
             
         if node.operator in ['%', '&&', '||']:
-            if type(left_type) is AutoType and type(node.left) is Identifier:
-                Utils.infer_type(o, node.left.name, IntType())
-                left_type = IntType()
-            if type(right_type) is AutoType and type(node.right) is Identifier:
-                Utils.infer_type(o, node.right.name, IntType())
-                right_type = IntType()
+            if type(left_type) is AutoType:
+                if isinstance(node.left, Identifier):
+                    Utils.infer_type(o, node.left.name, IntType())
+                    left_type = IntType()
+                else:
+                    raise TypeCannotBeInferred(node)
+            if type(right_type) is AutoType:
+                if isinstance(node.right, Identifier):
+                    Utils.infer_type(o, node.right.name, IntType())
+                    right_type = IntType()
+                else:
+                    raise TypeCannotBeInferred(node)
                 
-            if type(left_type) is IntType and type(right_type) is IntType:
+            if isinstance(left_type, IntType) and isinstance(right_type, IntType):
                 return IntType()
             raise TypeMismatchInExpression(node)
         
         if node.operator in ["==", "!=", "<", "<=", ">", ">="]:
-            if type(left_type) is AutoType and type(right_type) is AutoType:
+            if type(left_type) is AutoType or type(right_type) is AutoType:
                 raise TypeCannotBeInferred(node)
             
-            if type(left_type) is AutoType:
-                if isinstance(node.left, Identifier):
-                    Utils.infer_type(o, node.left.name, right_type)
+            if isinstance(left_type, (IntType, FloatType)) and isinstance(right_type, (IntType, FloatType)):
                 return IntType()
-            if type(right_type) is AutoType:
-                if isinstance(node.right, Identifier):
-                    Utils.infer_type(o, node.right.name, left_type)
-                return IntType()
-            if type(left_type) is type(right_type) and isinstance(left_type, (IntType, FloatType)):
-                return IntType()
+                
             raise TypeMismatchInExpression(node)
         
 
     #operator:str, operand:Expr  : EXP -> return type
     def visit_prefix_op(self, node: "PrefixOp", o: Any = None):
         operand_type = self.visit(node.operand, o)
+
+        if isinstance(node.operand, StructLiteral):
+            raise TypeMismatchInExpression(node)
 
         if node.operator in ["+", "-"]:
             if type(operand_type) is AutoType:
@@ -680,10 +774,14 @@ class StaticChecker(ASTVisitor):
         if node.operator in ["++", "--"]:
             if not isinstance(node.operand, (Identifier, MemberAccess)):
                 raise TypeMismatchInExpression(node)
+            
             if type(operand_type) is AutoType:
                 if isinstance(node.operand, Identifier):
                     Utils.infer_type(o, node.operand.name, IntType())
-                return IntType()
+                    operand_type = IntType()
+                else:
+                    raise TypeCannotBeInferred(node)
+            
             if type(operand_type) is IntType:
                 return operand_type
             raise TypeMismatchInExpression(node)
@@ -692,7 +790,10 @@ class StaticChecker(ASTVisitor):
             if type(operand_type) is AutoType:
                 if isinstance(node.operand, Identifier):
                     Utils.infer_type(o, node.operand.name, IntType())
-                return IntType()
+                    operand_type = IntType()
+                else:
+                    raise TypeCannotBeInferred(node)
+            
             if isinstance(operand_type, IntType):
                 return operand_type
             raise TypeMismatchInExpression(node)
@@ -701,59 +802,61 @@ class StaticChecker(ASTVisitor):
     def visit_postfix_op(self, node: "PostfixOp", o: Any = None):
         operand_type = self.visit(node.operand, o)
 
+        if isinstance(node.operand, StructLiteral):
+            raise TypeMismatchInExpression(node)
+
         if node.operator in ["++", "--"]:
             if not isinstance(node.operand, (Identifier, MemberAccess)):
                 raise TypeMismatchInExpression(node)
+            
             if type(operand_type) is AutoType:
                 if isinstance(node.operand, Identifier):
                     Utils.infer_type(o, node.operand.name, IntType())
-                return IntType()
+                    operand_type = IntType()
+                else:
+                    raise TypeCannotBeInferred(node)
+                
             if isinstance(operand_type, IntType):
                 return operand_type
             raise TypeMismatchInExpression(node)
 
-    #lhs:Expr, rhs:Expr : EXP -> return type
+    # #lhs:Expr, rhs:Expr
     def visit_assign_expr(self, node: "AssignExpr", o: Any = None):
         if not isinstance(node.lhs, (Identifier, MemberAccess)):
-            raise TypeMismatchInExpression(node)
+            e = TypeMismatchInExpression(node)
+            e.mismatch_node = node
+            raise e
         
         ltype = self.visit(node.lhs, o)
         rtype = self.visit(node.rhs, o)
 
-        ########################################
         if isinstance(rtype, list):
             if not isinstance(ltype, StructType):
-                raise TypeMismatchInExpression(node)
-            
-            struct_def = self.get_struct_def(ltype.struct_name, o)
+                e = TypeMismatchInExpression(node)
+                e.mismatch_node = node
+                raise e
 
-            if len(rtype) != len(struct_def.params):
-                raise TypeMismatchInExpression(node.rhs)
-            
-            for i in range(len(rtype)):
-                if type(rtype[i]) is AutoType:
-                    if isinstance(node.init_value.values[i], Identifier):
-                        expected_type = struct_def.params[i].mtype
-                        Utils.infer_type(o, node.init_value.values[i].name, expected_type)
-                        rtype[i] = expected_type
-
-                if type(rtype[i]) is not type(struct_def.params[i].mtype):
-                    raise TypeMismatchInExpression(node.rhs)
-                
+            self.validate_struct_literal(rtype, ltype, o, node.rhs)
             rtype = ltype
-        ########################################
 
         if type(ltype) is AutoType and type(rtype) is AutoType:
             raise TypeCannotBeInferred(node)
+
         if type(ltype) is AutoType:
             if isinstance(node.lhs, Identifier):
                 Utils.infer_type(o, node.lhs.name, rtype)
                 ltype = rtype
+            else:
+                if type(rtype) is not AutoType:
+                    raise TypeCannotBeInferred(node.lhs)
 
         if type(rtype) is AutoType:
             if isinstance(node.rhs, Identifier):
                 Utils.infer_type(o, node.rhs.name, ltype)
                 rtype = ltype
+            else:
+                if type(ltype) is not AutoType:
+                    raise TypeCannotBeInferred(node.rhs)
 
         if type(ltype) is AutoType or type(rtype) is AutoType:
             return AutoType()
@@ -761,12 +864,16 @@ class StaticChecker(ASTVisitor):
         if type(ltype) is type(rtype):
             if isinstance(ltype, StructType):
                 if ltype.struct_name != rtype.struct_name:
-                    raise TypeMismatchInExpression(node)
+                    e = TypeMismatchInExpression(node)
+                    e.mismatch_node = node
+                    raise e
             return ltype
-        # if isinstance(ltype, FloatType) and isinstance(rtype, IntType):
-        #     return FloatType()
-        raise TypeMismatchInExpression(node)
+            
+        e = TypeMismatchInExpression(node)
+        e.mismatch_node = node
+        raise e
     
+
     #obj:Expr, member:str  : EXP -> return type
     def visit_member_access(self, node: "MemberAccess", o: Any = None):
         obj_type = self.visit(node.obj, o)
@@ -777,30 +884,49 @@ class StaticChecker(ASTVisitor):
         if not isinstance(obj_type, StructType):
             raise TypeMismatchInExpression(node)
         
-        struct_name = obj_type.struct_name
-        struct_symbol = None
-
-        for symbol_list in o:
-            for symbol in symbol_list:
-                if symbol.name == struct_name and isinstance(symbol.mtype, StructType):
-                    struct_symbol = symbol
-                    break
-            if struct_symbol: break
-
+        struct_symbol = self.get_struct_def(obj_type.struct_name, o)
         if struct_symbol:
             for mem_symbol in struct_symbol.params:
                 if mem_symbol.name == node.member:
                     return mem_symbol.mtype
-            
         raise TypeMismatchInExpression(node)
+
+    def validate_struct_literal(self, literal_values, expected_struct_type, o, literal_node):
+        struct_def = self.get_struct_def(expected_struct_type.struct_name, o)
+        
+        if len(literal_values) != len(struct_def.params):
+            raise TypeMismatchInExpression(literal_node)
+            
+        for i, val_type in enumerate(literal_values):
+            expected_type = struct_def.params[i].mtype
+      
+            if isinstance(val_type, list):
+                if not isinstance(expected_type, StructType):
+                    raise TypeMismatchInExpression(literal_node)
+                self.validate_struct_literal(val_type, expected_type, o, literal_node.values[i])
+
+            elif type(val_type) is AutoType:
+                if isinstance(literal_node.values[i], Identifier):
+                    Utils.infer_type(o, literal_node.values[i].name, expected_type)
+                else:
+                    raise TypeCannotBeInferred(literal_node.values[i])
+
+            elif type(val_type) is not type(expected_type):
+                raise TypeMismatchInExpression(literal_node)
+            
+            elif isinstance(val_type, StructType):
+                if val_type.struct_name != expected_type.struct_name:
+                    raise TypeMismatchInExpression(literal_node)
+
 
     #name:str, args:List[Expr]  : EXP -> return type
     def visit_func_call(self, node: "FuncCall", o: Any = None):
         func_symbol = None
+        built_ins = ["readInt", "readFloat", "readString", "printInt", "printFloat", "printString"] 
 
         for symbol_list in o:
             for symbol in symbol_list:
-                if symbol.name == node.name and not isinstance(symbol.mtype, StructType):
+                if symbol.name == node.name and (isinstance(getattr(symbol, "node", None), FuncDecl) or symbol.name in built_ins):
                         func_symbol = symbol
                         break
             if func_symbol: break
@@ -815,44 +941,39 @@ class StaticChecker(ASTVisitor):
             arg_type = self.visit(node.args[i], o)
             param_type = func_symbol.params[i].mtype
 
-            # ----------------------------------------------------------------
             if isinstance(arg_type, list):
                 if not isinstance(param_type, StructType):
                     raise TypeMismatchInExpression(node)
-                
-                struct_def = self.get_struct_def(param_type.struct_name, o)
-                
-                if len(arg_type) != len(struct_def.params):
-                    raise TypeMismatchInExpression(node.args[i]) # Ném lỗi ngay tại StructLiteral
-                    
-                for j in range(len(arg_type)):
-                    if type(arg_type[j]) is AutoType:
-                        if isinstance(node.init_value.values[j], Identifier):
-                            expected_type = struct_def.params[j].mtype
-                            Utils.infer_type(o, node.init_value.values[j].name, expected_type)
-                            arg_type[j] = expected_type
 
-                    if type(arg_type[j]) is not type(struct_def.params[j].mtype):
-                        raise TypeMismatchInExpression(node.args[i]) # Ném lỗi ngay tại StructLiteral
-
+                self.validate_struct_literal(arg_type, param_type, o, node.args[i])
+                
                 arg_type = param_type
-            # ----------------------------------------------------------------
 
-            if type(arg_type) is AutoType:
+            elif type(arg_type) is AutoType:
                 if isinstance(node.args[i], Identifier):
                     Utils.infer_type(o, node.args[i].name, param_type)
-                arg_type = param_type
+                    arg_type = param_type
+                else:
+                    raise TypeCannotBeInferred(node.args[i])
 
             if type(arg_type) is not type(param_type):
                 raise TypeMismatchInExpression(node)
             
+            if isinstance(arg_type, StructType):
+                if arg_type.struct_name != param_type.struct_name:
+                    raise TypeMismatchInExpression(node)
+            
+        
+        # if type(func_symbol.mtype) is AutoType:
+        #     raise TypeCannotBeInferred(node)
+        
         return func_symbol.mtype
-
+    
     #name:str : EXP -> return type
     def visit_identifier(self, node: "Identifier", o: Any = None):
         for symbol_list in o:
             for symbol in symbol_list:
-                if symbol.name == node.name:
+                if symbol.name == node.name and not isinstance(getattr(symbol, "node", None), FuncDecl):
                     return symbol.mtype
         raise UndeclaredIdentifier(node.name)
             
